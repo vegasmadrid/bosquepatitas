@@ -73,10 +73,28 @@ document.addEventListener('DOMContentLoaded', () => {
     const actionBar = document.createElement('div');
     actionBar.className = 'bp-action-bar-bottom bp-ui-element';
     actionBar.innerHTML = `
-        <button id="bp-chat-btn" class="bp-float-btn" title="Chat del Cementerio">💬 <span>Chat</span></button>
-        <button id="bp-emotes-btn" class="bp-float-btn" title="Expresar Gesto 3D">✨ <span>Gestos</span></button>
+        <button id="bp-chat-btn" class="bp-float-btn" title="Chat del Cementerio" aria-label="Chat">💬 <span>Chat</span></button>
+        <button id="bp-emotes-btn" class="bp-float-btn" title="Expresar Gesto 3D" aria-label="Gestos">✨ <span>Gestos</span></button>
+        <button id="bp-search-btn" class="bp-float-btn" title="Buscar una mascota (tecla /)" aria-label="Buscar una mascota" aria-controls="bp-search-panel" aria-expanded="false">🔍 <span>Buscar</span></button>
     `;
     container.appendChild(actionBar);
+
+    // Buscador de mascotas: encuentra una tumba por nombre, apodo o especie y lleva hasta ella
+    const searchPanel = document.createElement('div');
+    searchPanel.id = 'bp-search-panel';
+    searchPanel.className = 'bp-search-panel hidden bp-ui-element';
+    searchPanel.setAttribute('role', 'dialog');
+    searchPanel.setAttribute('aria-label', 'Buscar una mascota');
+    searchPanel.innerHTML = `
+        <div class="bp-search-header">
+            <span class="bp-search-title">🔍 Buscar una mascota</span>
+            <button type="button" id="bp-search-close" class="bp-btn-close-corner" aria-label="Cerrar el buscador">&times;</button>
+        </div>
+        <input type="search" id="bp-search-input" class="bp-search-input" placeholder="Nombre, apodo o especie…" autocomplete="off" spellcheck="false" aria-describedby="bp-search-count" />
+        <div id="bp-search-count" class="bp-search-count" aria-live="polite"></div>
+        <ul id="bp-search-results" class="bp-search-results"></ul>
+    `;
+    container.appendChild(searchPanel);
 
     // Chat Drawer Overlay
     const chatOverlay = document.createElement('div');
@@ -252,14 +270,16 @@ document.addEventListener('DOMContentLoaded', () => {
                         <li><strong>Rueda del Ratón:</strong> Scroll arriba para avanzar, scroll abajo para retroceder.</li>
                         <li><strong>Clic y Arrastrar:</strong> Orientar la mirada suavemente.</li>
                         <li><strong>Clic en Tumba / Parcela:</strong> Caminar automáticamente hacia ella.</li>
+                        <li><kbd>/</kbd> o <strong>🔍 Buscar:</strong> Encontrar una mascota por su nombre y seguir sus huellas hasta la tumba.</li>
                     </ul>
                 </div>
                 <div class="bp-control-section">
                     <h4>📱 Pantalla Táctil (Móvil)</h4>
                     <ul>
-                        <li><strong>Cruceta Táctil:</strong> Usar los botones limpios en esquina inferior izquierda.</li>
+                        <li><strong>Cruceta Táctil:</strong> Usar los botones de la esquina inferior derecha.</li>
                         <li><strong>Deslizar Pantalla:</strong> Orientar la vista libremente.</li>
                         <li><strong>Toque en Tumba:</strong> Acercarse automáticamente a la tumba.</li>
+                        <li><strong>🔍 Buscar:</strong> Encontrar una mascota por su nombre y seguir sus huellas hasta la tumba.</li>
                     </ul>
                 </div>
             </div>
@@ -770,6 +790,15 @@ document.addEventListener('DOMContentLoaded', () => {
                 ctx.fill();
             }
         });
+
+        // Destino del camino de huellas: punto dorado que late
+        if (pawTrail && pawTrail.target && !pawTrail.fadingSince) {
+            const pulse = 0.5 + 0.5 * Math.sin(performance.now() / 220);
+            ctx.fillStyle = `rgba(253, 230, 138, ${0.55 + 0.45 * pulse})`;
+            ctx.beginPath();
+            ctx.arc(cx + pawTrail.target.x * scale, cy + pawTrail.target.z * scale, 3 + pulse * 1.5, 0, Math.PI * 2);
+            ctx.fill();
+        }
 
         // Local Player Arrow
         const lx = cx + playerPosition.x * scale;
@@ -3491,6 +3520,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let walkTimer = 0;
 
     function stopAutoWalk() {
+        if (isAutoWalking) fadeOutPawTrail();
         isAutoWalking = false;
         autoWalkTarget = null;
         focusedPlotId = null;
@@ -5883,9 +5913,210 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    // Camina (con la cámara a ras de suelo) hasta quedar de rodillas frente a la parcela.
-    // onArrive se llama al terminar de girar hacia la lápida.
-    function walkToPlot(userData, plotGroup, plotId, targetPos, onArrive = null) {
+    // ----------------------------------------------------
+    // RUTA POR LOS CAMINOS Y HUELLAS LUMINOSAS
+    // ----------------------------------------------------
+    // El bosque es una cruz de dos avenidas (3,6 m de ancho) con una plaza y una fuente en
+    // el centro. Las rutas van por las avenidas y rodean la fuente por un anillo, en vez de
+    // cruzar en línea recta por encima de la fuente, los bancos o las tumbas.
+    const PLAZA_RING_RADIUS = 4.3;   // fuente: 2,74 m; bancos a 3,5 m; farolas a 4,95 m
+    const AVENUE_HALF = 1.1;         // los puntos de llegada a las tumbas están a ±1,1 m del eje
+
+    function ringPoint(angle) {
+        return { x: Math.sin(angle) * PLAZA_RING_RADIUS, z: Math.cos(angle) * PLAZA_RING_RADIUS };
+    }
+
+    // ¿En qué brazo de la cruz está el punto? 'N', 'S', 'E', 'O', 'plaza' o null (césped)
+    function avenueArm(x, z) {
+        if (Math.hypot(x, z) <= 5.0) return 'plaza';
+        if (Math.abs(x) <= 1.8) return z < 0 ? 'N' : 'S';
+        if (Math.abs(z) <= 1.8) return x > 0 ? 'E' : 'O';
+        return null;
+    }
+
+    // Punto más cercano sobre una avenida (para salir del césped por el camino más corto)
+    function nearestAvenuePoint(x, z) {
+        if (Math.abs(x) <= Math.abs(z)) return { x: Math.sign(x) * Math.min(Math.abs(x), AVENUE_HALF), z };
+        return { x, z: Math.sign(z) * Math.min(Math.abs(z), AVENUE_HALF) };
+    }
+
+    function segmentDistToOrigin(a, b) {
+        const dx = b.x - a.x, dz = b.z - a.z;
+        const len2 = dx * dx + dz * dz;
+        const t = len2 > 0 ? Math.max(0, Math.min(1, -(a.x * dx + a.z * dz) / len2)) : 0;
+        return Math.hypot(a.x + dx * t, a.z + dz * t);
+    }
+
+    // Lista de puntos de paso desde (sx, sz) hasta (tx, tz), sin incluir el inicio
+    function computeWalkRoute(sx, sz, tx, tz) {
+        const route = [];
+        let cur = { x: sx, z: sz };
+        const target = { x: tx, z: tz };
+
+        // 1) Si se está en el césped, primero a la avenida más cercana
+        if (!avenueArm(cur.x, cur.z) && Math.hypot(tx - sx, tz - sz) > 3) {
+            cur = nearestAvenuePoint(cur.x, cur.z);
+            route.push(cur);
+        }
+
+        // 2) Mismo brazo, o un tramo recto que no roza la fuente: directo
+        const armA = avenueArm(cur.x, cur.z), armB = avenueArm(tx, tz);
+        const sameArm = armA && armA === armB && armA !== 'plaza';
+        if (sameArm || segmentDistToOrigin(cur, target) > PLAZA_RING_RADIUS - 0.4) {
+            route.push(target);
+            return route;
+        }
+
+        // 3) Rodear la fuente por el anillo, por el lado más corto
+        let a0 = Math.atan2(cur.x, cur.z);
+        const a1 = Math.atan2(tx, tz);
+        let diff = Math.atan2(Math.sin(a1 - a0), Math.cos(a1 - a0));
+        if (Math.hypot(cur.x, cur.z) > PLAZA_RING_RADIUS - 0.2) route.push(ringPoint(a0));
+        const steps = Math.max(1, Math.ceil(Math.abs(diff) / (Math.PI / 8)));
+        for (let i = 1; i <= steps; i++) route.push(ringPoint(a0 + diff * i / steps));
+        route.push(target);
+        return route;
+    }
+
+    // Huella de pata dibujada en un canvas: ámbar con halo claro y un borde oscuro suave,
+    // para que destaque tanto sobre el césped como sobre la piedra clara.
+    function createPawTexture() {
+        const c = document.createElement('canvas');
+        c.width = c.height = 128;
+        const g = c.getContext('2d');
+        const glow = g.createRadialGradient(64, 68, 6, 64, 68, 62);
+        glow.addColorStop(0, 'rgba(255, 236, 160, 0.55)');
+        glow.addColorStop(0.6, 'rgba(255, 214, 102, 0.18)');
+        glow.addColorStop(1, 'rgba(255, 214, 102, 0)');
+        g.fillStyle = glow;
+        g.fillRect(0, 0, 128, 128);
+
+        const drawPaw = () => {
+            const toe = (x, y, rx, ry, rot) => { g.beginPath(); g.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2); g.fill(); g.stroke(); };
+            toe(36, 56, 9, 12, -0.38);
+            toe(54, 38, 9.5, 13, -0.12);
+            toe(74, 38, 9.5, 13, 0.12);
+            toe(92, 56, 9, 12, 0.38);
+            g.beginPath();
+            g.moveTo(64, 62);
+            g.bezierCurveTo(46, 62, 34, 80, 38, 94);
+            g.bezierCurveTo(42, 106, 56, 104, 64, 100);
+            g.bezierCurveTo(72, 104, 86, 106, 90, 94);
+            g.bezierCurveTo(94, 80, 82, 62, 64, 62);
+            g.fill();
+            g.stroke();
+        };
+        g.lineJoin = 'round';
+        g.strokeStyle = 'rgba(80, 45, 0, 0.55)';
+        g.lineWidth = 5;
+        const fill = g.createLinearGradient(0, 30, 0, 106);
+        fill.addColorStop(0, '#fff1b8');
+        fill.addColorStop(1, '#f59e0b');
+        g.fillStyle = fill;
+        drawPaw();
+
+        const tex = new THREE.CanvasTexture(c);
+        if (renderer.capabilities && renderer.capabilities.getMaxAnisotropy) tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+        return tex;
+    }
+
+    const PAW_SPACING = 0.8;
+    const PAW_SIZE = 0.42;
+    let pawTexture = null;
+    let pawTrail = null; // { mesh, prints: [{ s }], length, born, fadingSince, target }
+
+    function clearPawTrailNow() {
+        if (!pawTrail) return;
+        scene.remove(pawTrail.group);
+        pawTrail.geometry.dispose();
+        pawTrail.prints.forEach(p => p.mesh.material.dispose());
+        pawTrail = null;
+    }
+
+    function fadeOutPawTrail() {
+        if (pawTrail && !pawTrail.fadingSince) pawTrail.fadingSince = performance.now();
+    }
+
+    // Coloca huellas a lo largo de la ruta (start + puntos de paso)
+    function createPawTrail(start, route) {
+        clearPawTrailNow();
+        if (!pawTexture) pawTexture = createPawTexture();
+
+        const pts = [start].concat(route);
+        const prints = [];
+        let acc = 0, next = 1.0, side = 1;
+        for (let i = 1; i < pts.length; i++) {
+            const a = pts[i - 1], b = pts[i];
+            const segLen = Math.hypot(b.x - a.x, b.z - a.z);
+            if (segLen < 1e-4) continue;
+            const ux = (b.x - a.x) / segLen, uz = (b.z - a.z) / segLen;
+            while (next <= acc + segLen) {
+                const t = next - acc;
+                const x = a.x + ux * t - uz * 0.16 * side;
+                const z = a.z + uz * t + ux * 0.16 * side;
+                prints.push({ s: next, x, z, heading: Math.atan2(-ux, -uz) + side * 0.12 });
+                side = -side;
+                next += PAW_SPACING;
+            }
+            acc += segLen;
+        }
+        // Que no pisen la propia tumba: la última huella se queda un poco antes de llegar
+        while (prints.length && prints[prints.length - 1].s > acc - 0.4) prints.pop();
+        if (!prints.length) return;
+
+        // Una malla por huella (comparten geometría y textura) para poder apagar cada una
+        // por separado con su opacidad.
+        const geometry = new THREE.PlaneGeometry(PAW_SIZE, PAW_SIZE);
+        geometry.rotateX(-Math.PI / 2);
+        const group = new THREE.Group();
+        group.name = 'bpPawTrail';
+        prints.forEach(p => {
+            const mat = new THREE.MeshBasicMaterial({
+                map: pawTexture, transparent: true, opacity: 0, depthWrite: false,
+                toneMapped: false, polygonOffset: true, polygonOffsetFactor: -2
+            });
+            const mesh = new THREE.Mesh(geometry, mat);
+            const onPlaza = Math.hypot(p.x, p.z) < 5.15;
+            mesh.position.set(p.x, onPlaza ? 0.165 : 0.05, p.z);
+            mesh.rotation.y = p.heading;
+            mesh.renderOrder = 3;
+            mesh.visible = false;
+            p.mesh = mesh;
+            group.add(mesh);
+        });
+        scene.add(group);
+
+        const last = route[route.length - 1];
+        pawTrail = { group, geometry, prints, length: acc, born: performance.now(), fadingSince: 0, target: last };
+    }
+
+    // Cada fotograma: las huellas aparecen en cadena, un brillo las recorre hacia la tumba
+    // y se apagan conforme el visitante las pisa.
+    function updatePawTrail(elapsedTime) {
+        if (!pawTrail) return;
+        const now = performance.now();
+        const age = (now - pawTrail.born) / 1000;
+        const fade = pawTrail.fadingSince ? Math.max(0, 1 - (now - pawTrail.fadingSince) / 1200) : 1;
+        if (fade <= 0) { clearPawTrailNow(); return; }
+
+        const walked = (isAutoWalking && autoWalkTarget && autoWalkTarget.pathLength)
+            ? autoWalkTarget.pathLength - autoWalkTarget.remaining
+            : (pawTrail.fadingSince ? pawTrail.length : 0);
+
+        pawTrail.prints.forEach((p, i) => {
+            const appear = Math.max(0, Math.min(1, age * 30 - i * 0.6));
+            const stepped = Math.max(0, Math.min(1, (p.s - walked + 0.2) / 1.2));
+            const wave = 0.7 + 0.3 * Math.max(0, Math.sin(elapsedTime * 3.2 - p.s * 0.8));
+            const o = appear * stepped * wave * fade;
+            p.mesh.material.opacity = o;
+            p.mesh.visible = o > 0.01;
+        });
+    }
+
+    // Camina (con la cámara a ras de suelo) hasta quedar de rodillas frente a la parcela,
+    // siguiendo los caminos. onArrive se llama al terminar de girar hacia la lápida.
+    // opts.trail = true dibuja huellas luminosas que marcan el camino.
+    function walkToPlot(userData, plotGroup, plotId, targetPos, onArrive = null, opts = {}) {
         if (!targetPos) {
             targetPos = new THREE.Vector3();
             plotGroup.getWorldPosition(targetPos);
@@ -5904,16 +6135,34 @@ document.addEventListener('DOMContentLoaded', () => {
         const tombstoneCenterY = 0.65;
         const finalPitch = Math.atan2(tombstoneCenterY - KNEELING_HEIGHT, approachDist);
 
-        const startX = camera.position.x;
-        const startZ = camera.position.z;
-        const totalDist = Math.hypot(targetX - startX, targetZ - startZ);
+        const start = { x: playerPosition.x, z: playerPosition.z };
+        const waypoints = computeWalkRoute(start.x, start.z, targetX, targetZ);
+
+        // Longitud de cada tramo restante (para frenar suavemente solo al final del todo)
+        const restAfter = [];
+        let tail = 0;
+        for (let i = waypoints.length - 1; i >= 0; i--) {
+            restAfter[i] = tail;
+            const prev = i > 0 ? waypoints[i - 1] : start;
+            tail += Math.hypot(waypoints[i].x - prev.x, waypoints[i].z - prev.z);
+        }
+
+        if (opts.trail) createPawTrail(start, waypoints);
+        else fadeOutPawTrail();
 
         autoWalkTarget = {
-            startX: startX,
-            startZ: startZ,
-            x: targetX,
-            z: targetZ,
-            totalDist: totalDist,
+            startX: start.x,
+            startZ: start.z,
+            x: waypoints[0].x,
+            z: waypoints[0].z,
+            waypoints: waypoints,
+            wpIndex: 0,
+            restAfter: restAfter,
+            pathLength: tail,
+            remaining: tail,
+            totalDist: tail,
+            finalX: targetX,
+            finalZ: targetZ,
             targetPlotPos: targetPos,
             finalYaw: finalYaw,
             finalPitch: finalPitch,
@@ -5928,27 +6177,187 @@ document.addEventListener('DOMContentLoaded', () => {
         targetCameraPitch = 0; // Level horizontal pitch while walking
     }
 
+    // Busca la parcela de una mascota por su id
+    function findPlotByMascotaId(mascotaId) {
+        return plotManager.plots.find(p =>
+            p.tombMesh && p.tombData && p.tombData.mascota_data && Number(p.tombData.mascota_data.id) === Number(mascotaId)
+        ) || null;
+    }
+
+    // "Llévame allí": camino de huellas hasta la tumba y, al llegar, se abre su ficha
+    function guideToMascota(mascotaId, { openSheetOnArrival = true } = {}) {
+        const plot = findPlotByMascotaId(mascotaId);
+        if (!plot) return false;
+
+        petSheetModal.classList.add('hidden');
+        if (currentMode === MODE_AERIAL) setMode(MODE_GROUND);
+
+        const name = plot.tombData.mascota_data.nombre;
+        if (name) showSceneNotice(`Sigue las huellas hasta la tumba de ${name}…`, 3500);
+        walkToPlot(plot.tombMesh.userData, plot.group, plot.id, null,
+            openSheetOnArrival ? () => showPetSheetModal(plot.tombData) : null,
+            { trail: true });
+        return true;
+    }
+
     function openDeepLinkedTomb() {
         if (!deepLinkMascotaId) return;
-        const plot = plotManager.plots.find(p =>
-            p.tombData && p.tombData.mascota_data && Number(p.tombData.mascota_data.id) === deepLinkMascotaId
-        );
-        if (!plot || !plot.tombMesh) {
+        if (!guideToMascota(deepLinkMascotaId)) {
             clearTombUrlParam();
-            showSceneNotice('No hemos encontrado esa tumba en el bosque. Puede que se haya movido: búscala paseando.');
-            return;
+            showSceneNotice('No hemos encontrado esa tumba en el bosque. Puede que se haya movido: búscala con 🔍 Buscar.');
+        }
+    }
+
+    // ----------------------------------------------------
+    // BUSCADOR DE MASCOTAS
+    // ----------------------------------------------------
+    const searchBtn = document.getElementById('bp-search-btn');
+    const searchInput = document.getElementById('bp-search-input');
+    const searchResults = document.getElementById('bp-search-results');
+    const searchCount = document.getElementById('bp-search-count');
+    const searchClose = document.getElementById('bp-search-close');
+
+    // Minúsculas y sin tildes: "leon" encuentra a "León"
+    function normalizeSearch(text) {
+        return String(text || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
+    }
+
+    // Mascotas del bosque (solo tumbas ocupadas), ordenadas por nombre
+    function getSearchIndex() {
+        return plotManager.plots
+            .filter(p => p.tombMesh && p.tombData && p.tombData.mascota_data && p.tombData.mascota_data.id)
+            .map(p => {
+                const d = p.tombData.mascota_data;
+                return {
+                    id: Number(d.id),
+                    nombre: d.nombre || 'Mascota',
+                    especie: d.especie_raza || '',
+                    apodos: d.apodos || '',
+                    honor: d.titulo_honor || '',
+                    imagen: /^https?:\/\//i.test(d.imagen_url || '') ? d.imagen_url : '',
+                    velas: parseInt(d.count_velas, 10) || 0,
+                    nName: normalizeSearch(d.nombre),
+                    nOther: normalizeSearch([d.apodos, d.especie_raza, d.titulo_honor].join(' '))
+                };
+            })
+            .sort((a, b) => a.nName.localeCompare(b.nName, 'es'));
+    }
+
+    // Puntuación: el nombre que empieza por lo buscado gana; luego nombre que lo contiene;
+    // luego apodo, especie o título. Todas las palabras buscadas tienen que aparecer.
+    function scoreEntry(entry, words) {
+        let score = 0;
+        for (const w of words) {
+            if (entry.nName.startsWith(w)) score += 3;
+            else if (entry.nName.split(/\s+/).some(part => part.startsWith(w))) score += 2.5;
+            else if (entry.nName.includes(w)) score += 2;
+            else if (entry.nOther.includes(w)) score += 1;
+            else return 0;
+        }
+        return score;
+    }
+
+    function renderSearchResults() {
+        if (!searchResults) return;
+        const index = getSearchIndex();
+        const q = normalizeSearch(searchInput ? searchInput.value : '');
+        const words = q ? q.split(/\s+/).filter(Boolean) : [];
+
+        let list = index;
+        if (words.length) {
+            list = index
+                .map(e => ({ e, score: scoreEntry(e, words) }))
+                .filter(r => r.score > 0)
+                .sort((a, b) => b.score - a.score || a.e.nName.localeCompare(b.e.nName, 'es'))
+                .map(r => r.e);
         }
 
-        const openSheet = () => showPetSheetModal(plot.tombData);
-        if (currentMode === MODE_AERIAL) {
-            if (controls) controls.target.set(plot.position.x, 0.8, plot.position.z);
-            openSheet();
-            return;
+        if (searchCount) {
+            if (!index.length) searchCount.textContent = 'Todavía no hay mascotas en el bosque.';
+            else if (!words.length) searchCount.textContent = index.length === 1 ? '1 mascota descansa en el bosque' : `${index.length} mascotas descansan en el bosque`;
+            else if (!list.length) searchCount.textContent = 'No hay ninguna mascota con ese nombre. Prueba con su apodo o su especie.';
+            else searchCount.textContent = list.length === 1 ? '1 resultado' : `${list.length} resultados`;
         }
-        const name = plot.tombData.mascota_data.nombre;
-        if (name) showSceneNotice(`Te llevamos hasta la tumba de ${name}…`, 3500);
-        walkToPlot(plot.tombMesh.userData, plot.group, plot.id, null, openSheet);
+
+        searchResults.innerHTML = list.slice(0, 60).map(e => `
+            <li class="bp-search-item">
+                ${e.imagen
+                    ? `<img class="bp-search-photo" src="${bpPmEsc(e.imagen)}" alt="" loading="lazy" />`
+                    : `<span class="bp-search-photo bp-search-photo--empty" aria-hidden="true">🐾</span>`}
+                <div class="bp-search-info">
+                    <div class="bp-search-name">${bpPmEsc(e.nombre)}</div>
+                    <div class="bp-search-meta">${bpPmEsc([e.especie, e.apodos ? `«${e.apodos}»` : ''].filter(Boolean).join(' · '))}${e.velas ? ` <span class="bp-search-candles" title="Velas encendidas ahora">🕯️ ${e.velas}</span>` : ''}</div>
+                </div>
+                <div class="bp-search-actions">
+                    <button type="button" class="bp-search-go" data-id="${e.id}">🐾 Llévame allí</button>
+                    <button type="button" class="bp-search-view" data-id="${e.id}">Ver ficha</button>
+                </div>
+            </li>
+        `).join('');
     }
+
+    function openSearch() {
+        if (!searchPanel) return;
+        searchPanel.classList.remove('hidden');
+        if (searchBtn) searchBtn.setAttribute('aria-expanded', 'true');
+        renderSearchResults();
+        if (searchInput) {
+            searchInput.focus();
+            searchInput.select();
+        }
+    }
+
+    function closeSearch() {
+        if (!searchPanel) return;
+        searchPanel.classList.add('hidden');
+        if (searchBtn) searchBtn.setAttribute('aria-expanded', 'false');
+    }
+
+    if (searchBtn) {
+        searchBtn.addEventListener('click', () => {
+            if (searchPanel.classList.contains('hidden')) openSearch();
+            else closeSearch();
+        });
+    }
+    if (searchClose) searchClose.addEventListener('click', closeSearch);
+
+    if (searchInput) {
+        searchInput.addEventListener('input', renderSearchResults);
+        searchInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                closeSearch();
+            } else if (e.key === 'Enter') {
+                // Intro: ir directamente al primer resultado
+                const first = searchResults && searchResults.querySelector('.bp-search-go');
+                if (first) first.click();
+            }
+        });
+    }
+
+    if (searchResults) {
+        searchResults.addEventListener('click', (e) => {
+            const go = e.target.closest('.bp-search-go');
+            const view = e.target.closest('.bp-search-view');
+            if (!go && !view) return;
+            const id = Number((go || view).dataset.id);
+            closeSearch();
+            if (go) {
+                guideToMascota(id);
+            } else {
+                const plot = findPlotByMascotaId(id);
+                if (plot) showPetSheetModal(plot.tombData);
+            }
+        });
+    }
+
+    // Atajo de teclado: "/" abre el buscador (si no se está escribiendo en otro campo)
+    document.addEventListener('keydown', (e) => {
+        if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
+        const tag = e.target && e.target.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target && e.target.isContentEditable)) return;
+        e.preventDefault();
+        openSearch();
+    });
 
     function handlePlotClick(event) {
         const intersects = getIntersections(event);
@@ -6134,6 +6543,8 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         // Animate flickering candle lights and flames
+        updatePawTrail(elapsedTime);
+
         animatedCandles.forEach(c => {
             if (c.light) {
                 c.light.intensity = c.baseIntensity + Math.sin(elapsedTime * 12 + c.timeOffset) * 0.12 + Math.cos(elapsedTime * 23 + c.timeOffset) * 0.08;
@@ -6155,24 +6566,38 @@ document.addEventListener('DOMContentLoaded', () => {
                 const dist = Math.hypot(dx, dz);
 
                 if (autoWalkTarget.phase === 'walk') {
-                    if (dist > 0.12) {
+                    // Punto de paso intermedio alcanzado: seguir al siguiente sin detenerse
+                    const wps = autoWalkTarget.waypoints;
+                    if (dist <= 0.12 && wps && autoWalkTarget.wpIndex < wps.length - 1) {
+                        autoWalkTarget.wpIndex++;
+                        autoWalkTarget.x = wps[autoWalkTarget.wpIndex].x;
+                        autoWalkTarget.z = wps[autoWalkTarget.wpIndex].z;
+                    }
+                    const wdx = autoWalkTarget.x - playerPosition.x;
+                    const wdz = autoWalkTarget.z - playerPosition.z;
+                    const wdist = Math.hypot(wdx, wdz);
+                    // Distancia que queda hasta la tumba siguiendo la ruta completa
+                    const restAfter = autoWalkTarget.restAfter ? (autoWalkTarget.restAfter[autoWalkTarget.wpIndex] || 0) : 0;
+                    autoWalkTarget.remaining = wdist + restAfter;
+
+                    if (wdist > 0.12) {
                         isMoving = true;
-                        const moveYaw = Math.atan2(-dx, -dz);
+                        const moveYaw = Math.atan2(-wdx, -wdz);
                         targetCameraYaw = moveYaw;
                         targetCameraPitch = 0;
 
-                        const traveled = autoWalkTarget.totalDist - dist;
+                        const traveled = autoWalkTarget.totalDist - autoWalkTarget.remaining;
                         let speedFactor = 1.0;
                         if (autoWalkTarget.totalDist > 0.5) {
                             const easeIn = Math.min(1.0, traveled / 1.0);
-                            const easeOut = Math.min(1.0, dist / 1.5);
+                            const easeOut = Math.min(1.0, autoWalkTarget.remaining / 1.5);
                             speedFactor = Math.max(0.25, Math.min(easeIn, easeOut));
                         }
 
                         const stepSpeed = moveSpeed * 1.5 * speedFactor;
-                        const step = Math.min(dist, stepSpeed);
-                        playerPosition.x += (dx / dist) * step;
-                        playerPosition.z += (dz / dist) * step;
+                        const step = Math.min(wdist, stepSpeed);
+                        playerPosition.x += (wdx / wdist) * step;
+                        playerPosition.z += (wdz / wdist) * step;
 
                         walkTimer += delta * 11 * speedFactor;
                     } else {
@@ -6194,6 +6619,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         focusedPlotId = arrived.plotId;
                         isAutoWalking = false;
                         autoWalkTarget = null;
+                        fadeOutPawTrail();
                         if (typeof arrived.onArrive === 'function') arrived.onArrive();
                     }
                 }
