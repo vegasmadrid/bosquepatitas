@@ -121,19 +121,131 @@ class BP_Custom_Post_Type {
             'muro_recuerdos'   => 'string',
         );
 
+        // Campos que gestiona el propio plugin (aprobación, tumba, tributos, muro…): solo un
+        // administrador puede cambiarlos por la REST API, nunca el dueño de la mascota.
+        $system_keys = array(
+            'is_approved', 'tumba_id', 'galeria',
+            'count_velas', 'count_flores', 'count_premios',
+            'tributos_velas', 'tributos_flores', 'tributos_premios', 'muro_recuerdos',
+        );
+
         foreach ($mascota_meta_keys as $key => $type) {
-            register_post_meta('bp_mascota', $key, array(
+            $args = array(
                 'show_in_rest'  => true,
                 'single'         => true,
                 'type'           => $type,
-                'auth_callback' => function($allowed, $meta_key, $post_id) {
-                    if ($meta_key === 'is_approved') {
+                'auth_callback' => function($allowed, $meta_key, $post_id) use ($system_keys) {
+                    if (in_array($meta_key, $system_keys, true)) {
                         return current_user_can('manage_options');
                     }
                     return current_user_can('edit_post', $post_id);
                 }
-            ));
+            );
+
+            // Limpieza de los textos que escribe el usuario. Los campos JSON internos no se
+            // tocan: este filtro se aplica también a update_post_meta() y los rompería.
+            if ($key === 'soundtrack_url') {
+                $args['sanitize_callback'] = array(__CLASS__, 'sanitize_soundtrack_url');
+            } elseif ($key === 'carta_despedida') {
+                $args['sanitize_callback'] = 'sanitize_textarea_field';
+            } elseif ($type === 'integer') {
+                $args['sanitize_callback'] = 'intval';
+            } elseif (!in_array($key, $system_keys, true)) {
+                $args['sanitize_callback'] = 'sanitize_text_field';
+            }
+
+            register_post_meta('bp_mascota', $key, $args);
         }
+    }
+
+    /**
+     * Solo se admiten enlaces http(s) para la banda sonora: un "javascript:" en el enlace
+     * ejecutaría código en el navegador de quien pulse el botón.
+     */
+    public static function sanitize_soundtrack_url($url) {
+        $url = esc_url_raw(trim((string) $url), array('http', 'https'));
+        return $url ? $url : '';
+    }
+
+    /**
+     * Identificador estable de cada mensaje del muro. Los mensajes antiguos no tenían id:
+     * se calcula a partir de su contenido, así que siempre sale el mismo.
+     */
+    public static function muro_comment_id($comment) {
+        if (!empty($comment['id'])) {
+            return (string) $comment['id'];
+        }
+        $autor   = isset($comment['autor']) ? $comment['autor'] : '';
+        $fecha   = isset($comment['fecha']) ? $comment['fecha'] : '';
+        $mensaje = isset($comment['mensaje']) ? $comment['mensaje'] : '';
+        return 'c_' . substr(md5($autor . '|' . $fecha . '|' . $mensaje), 0, 12);
+    }
+
+    /** Lee el muro de recuerdos de una mascota, con id en cada mensaje. */
+    public static function get_muro($mascota_id) {
+        $muro_json = get_post_meta($mascota_id, 'muro_recuerdos', true);
+        $muro      = !empty($muro_json) ? json_decode($muro_json, true) : array();
+        if (!is_array($muro)) return array();
+
+        $clean = array();
+        foreach ($muro as $c) {
+            if (!is_array($c)) continue;
+            $clean[] = array(
+                'id'      => self::muro_comment_id($c),
+                'autor'   => sanitize_text_field(isset($c['autor']) ? $c['autor'] : ''),
+                'mensaje' => sanitize_textarea_field(isset($c['mensaje']) ? $c['mensaje'] : ''),
+                'fecha'   => sanitize_text_field(isset($c['fecha']) ? $c['fecha'] : ''),
+            );
+        }
+        return $clean;
+    }
+
+    /** Identificador anónimo del visitante (no se guarda la IP en claro). */
+    private static function actor_id() {
+        return is_user_logged_in()
+            ? ('u_' . get_current_user_id())
+            : ('ip_' . md5(isset($_SERVER['REMOTE_ADDR']) ? $_SERVER['REMOTE_ADDR'] : 'guest'));
+    }
+
+    /**
+     * Límite de envíos por visitante: como mucho $max acciones de tipo $bucket cada
+     * $window segundos. Devuelve true si ya se ha pasado del límite.
+     */
+    private static function is_rate_limited($bucket, $max, $window) {
+        $key   = 'bp_rl_' . $bucket . '_' . md5(self::actor_id());
+        $state = get_transient($key);
+        $now   = time();
+
+        if (!is_array($state) || !isset($state['start']) || ($now - $state['start']) >= $window) {
+            $state = array('start' => $now, 'count' => 0);
+        }
+        if ($state['count'] >= $max) {
+            return true;
+        }
+        $state['count']++;
+        set_transient($key, $state, max(1, $window - ($now - $state['start'])));
+        return false;
+    }
+
+    /** Solo se puede rendir homenaje a mascotas aprobadas y colocadas en una tumba. */
+    private static function get_public_mascota($mascota_id) {
+        $mascota = get_post($mascota_id);
+        if (!$mascota || $mascota->post_type !== 'bp_mascota' || $mascota->post_status !== 'publish') {
+            return null;
+        }
+        if (get_post_meta($mascota_id, 'is_approved', true) !== '1') {
+            return null;
+        }
+        if ((int) get_post_meta($mascota_id, 'tumba_id', true) <= 0) {
+            return null;
+        }
+        return $mascota;
+    }
+
+    /** ¿Puede el usuario actual moderar el muro de esta mascota? (dueño o administrador) */
+    public static function can_moderate($mascota) {
+        if (!is_user_logged_in() || !$mascota) return false;
+        return ((int) $mascota->post_author === get_current_user_id()) || current_user_can('manage_options');
     }
 
     public function add_meta_boxes() {
@@ -232,9 +344,7 @@ class BP_Custom_Post_Type {
         $galeria = !empty($galeria_json) ? json_decode($galeria_json, true) : array();
         if (!is_array($galeria)) $galeria = array();
 
-        $muro_json = get_post_meta($post->ID, 'muro_recuerdos', true);
-        $muro = !empty($muro_json) ? json_decode($muro_json, true) : array();
-        if (!is_array($muro)) $muro = array();
+        $muro = self::get_muro($post->ID);
 
         // Calculate Tribute Statuses
         $now = time();
@@ -311,7 +421,7 @@ class BP_Custom_Post_Type {
         return array(
             'id'               => $post->ID,
             'nombre'           => get_the_title($post->ID),
-            'historia'         => wpautop($post->post_content),
+            'historia'         => wp_kses_post(wpautop($post->post_content)),
             'imagen_url'       => $thumb_url ?: '',
             'apodos'           => get_post_meta($post->ID, 'apodos', true),
             'epitafio'         => get_post_meta($post->ID, 'epitafio', true),
@@ -329,8 +439,8 @@ class BP_Custom_Post_Type {
             'travesura_epica'  => get_post_meta($post->ID, 'travesura_epica', true),
             'lugar_favorito'   => get_post_meta($post->ID, 'lugar_favorito', true),
             'juguete_estrella' => get_post_meta($post->ID, 'juguete_estrella', true),
-            'carta_despedida'  => wpautop(get_post_meta($post->ID, 'carta_despedida', true)),
-            'soundtrack_url'   => get_post_meta($post->ID, 'soundtrack_url', true),
+            'carta_despedida'  => wp_kses_post(wpautop(get_post_meta($post->ID, 'carta_despedida', true))),
+            'soundtrack_url'   => self::sanitize_soundtrack_url(get_post_meta($post->ID, 'soundtrack_url', true)),
             'galeria'          => $galeria,
             'is_approved'      => (bool) get_post_meta($post->ID, 'is_approved', true),
             'tumba_id'         => (int) get_post_meta($post->ID, 'tumba_id', true),
@@ -344,7 +454,8 @@ class BP_Custom_Post_Type {
             'wilted_flores_count' => $wilted_flores_count,
             'tomb_state'       => $tomb_state,
             'muro_recuerdos'   => $muro,
-            'author_name'      => get_the_author_meta('display_name', $post->post_author)
+            'author_name'      => get_the_author_meta('display_name', $post->post_author),
+            'author_id'        => (int) $post->post_author
         );
     }
 
@@ -359,6 +470,12 @@ class BP_Custom_Post_Type {
             'methods'  => 'POST',
             'callback' => array($this, 'handle_rest_comentario'),
             'permission_callback' => '__return_true'
+        ));
+
+        register_rest_route('bosquepatitas/v1', '/borrar-comentario', array(
+            'methods'  => 'POST',
+            'callback' => array($this, 'handle_rest_borrar_comentario'),
+            'permission_callback' => function() { return is_user_logged_in(); }
         ));
 
         register_rest_route('bosquepatitas/v1', '/asignar-tumba', array(
@@ -425,9 +542,16 @@ class BP_Custom_Post_Type {
             return new WP_REST_Response(array('success' => false, 'message' => 'Parámetros inválidos'), 400);
         }
 
-        $mascota = get_post($mascota_id);
-        if (!$mascota || $mascota->post_type !== 'bp_mascota') {
+        $mascota = self::get_public_mascota($mascota_id);
+        if (!$mascota) {
             return new WP_REST_Response(array('success' => false, 'message' => 'Mascota no encontrada'), 404);
+        }
+
+        if (self::is_rate_limited('tributo', 20, 10 * MINUTE_IN_SECONDS)) {
+            return new WP_REST_Response(array(
+                'success' => false,
+                'message' => 'Has dejado muchos homenajes seguidos. Espera unos minutos y vuelve a intentarlo.'
+            ), 429);
         }
 
         $now = time();
@@ -471,7 +595,7 @@ class BP_Custom_Post_Type {
         };
 
         // Get user identifier
-        $actor_id = is_user_logged_in() ? ('u_' . get_current_user_id()) : ('ip_' . md5($_SERVER['REMOTE_ADDR'] ?? 'guest'));
+        $actor_id = self::actor_id();
 
         if ($tipo === 'vela') {
             $velas = $get_active_velas($mascota_id);
@@ -647,30 +771,121 @@ class BP_Custom_Post_Type {
 
     public function handle_rest_comentario($request) {
         $mascota_id = (int) $request->get_param('mascota_id');
-        $autor      = sanitize_text_field($request->get_param('autor')) ?: 'Amigo del Bosque';
-        $mensaje    = sanitize_textarea_field($request->get_param('mensaje'));
+        $autor      = mb_substr(sanitize_text_field((string) $request->get_param('autor')), 0, 40) ?: 'Amigo del Bosque';
+        $mensaje    = trim(sanitize_textarea_field((string) $request->get_param('mensaje')));
 
-        if (!$mascota_id || empty($mensaje)) {
-            return new WP_REST_Response(array('success' => false, 'message' => 'Parámetros inválidos'), 400);
+        if (!$mascota_id || $mensaje === '') {
+            return new WP_REST_Response(array('success' => false, 'message' => 'Escribe un mensaje antes de enviarlo.'), 400);
         }
 
-        $muro_json = get_post_meta($mascota_id, 'muro_recuerdos', true);
-        $muro      = !empty($muro_json) ? json_decode($muro_json, true) : array();
-        if (!is_array($muro)) $muro = array();
+        if (mb_strlen($mensaje) > 500) {
+            return new WP_REST_Response(array('success' => false, 'message' => 'El mensaje es demasiado largo (máximo 500 caracteres).'), 400);
+        }
+
+        // Los enlaces son casi siempre spam: en un lugar de recuerdo no hacen falta.
+        if (preg_match('#(https?://|www\.|\b[a-z0-9-]+\.(com|net|org|info|xyz|ru|top|io)\b)#i', $autor . ' ' . $mensaje)) {
+            return new WP_REST_Response(array('success' => false, 'message' => 'Por ahora no se permiten enlaces en el muro de recuerdos.'), 400);
+        }
+
+        $mascota = self::get_public_mascota($mascota_id);
+        if (!$mascota) {
+            return new WP_REST_Response(array('success' => false, 'message' => 'Mascota no encontrada'), 404);
+        }
+
+        if (self::is_rate_limited('comentario', 5, 10 * MINUTE_IN_SECONDS)) {
+            return new WP_REST_Response(array(
+                'success' => false,
+                'message' => 'Has escrito varios mensajes seguidos. Espera unos minutos antes de dejar otro.'
+            ), 429);
+        }
+
+        $muro = self::get_muro($mascota_id);
 
         $new_comment = array(
+            'id'      => uniqid('c_'),
             'autor'   => $autor,
             'mensaje' => $mensaje,
-            'fecha'   => date('d/m/Y H:i')
+            'fecha'   => wp_date('d/m/Y H:i')
         );
         array_unshift($muro, $new_comment);
+        $muro = array_slice($muro, 0, 200);
 
         update_post_meta($mascota_id, 'muro_recuerdos', wp_json_encode($muro));
+
+        $this->notify_owner_new_comment($mascota, $new_comment);
 
         return new WP_REST_Response(array(
             'success'  => true,
             'muro'     => $muro
         ), 200);
+    }
+
+    /**
+     * Quitar un mensaje del muro. Solo el dueño de la mascota o un administrador.
+     * La petición debe llevar la cabecera X-WP-Nonce (si no, WordPress no reconoce la sesión).
+     */
+    public function handle_rest_borrar_comentario($request) {
+        $mascota_id = (int) $request->get_param('mascota_id');
+        $comment_id = sanitize_text_field((string) $request->get_param('comment_id'));
+
+        $mascota = get_post($mascota_id);
+        if (!$mascota || $mascota->post_type !== 'bp_mascota' || $comment_id === '') {
+            return new WP_REST_Response(array('success' => false, 'message' => 'Parámetros inválidos'), 400);
+        }
+
+        if (!self::can_moderate($mascota)) {
+            return new WP_REST_Response(array('success' => false, 'message' => 'Solo la familia de la mascota puede quitar mensajes.'), 403);
+        }
+
+        $muro  = self::get_muro($mascota_id);
+        $kept  = array();
+        $found = false;
+        foreach ($muro as $c) {
+            if ($c['id'] === $comment_id) {
+                $found = true;
+                continue;
+            }
+            $kept[] = $c;
+        }
+
+        if (!$found) {
+            return new WP_REST_Response(array('success' => false, 'message' => 'Ese mensaje ya no existe.'), 404);
+        }
+
+        update_post_meta($mascota_id, 'muro_recuerdos', wp_json_encode($kept));
+
+        return new WP_REST_Response(array('success' => true, 'muro' => $kept), 200);
+    }
+
+    /**
+     * Avisa por email al dueño cuando alguien escribe en el muro de su mascota.
+     * Como mucho un aviso cada 30 minutos por mascota, para no llenar su bandeja.
+     */
+    private function notify_owner_new_comment($mascota, $comment) {
+        $owner = get_userdata($mascota->post_author);
+        if (!$owner || empty($owner->user_email)) return;
+
+        // Si el mensaje lo escribe el propio dueño, no hace falta avisarle.
+        if (is_user_logged_in() && get_current_user_id() === (int) $owner->ID) return;
+
+        $throttle_key = 'bp_muro_mail_' . $mascota->ID;
+        if (get_transient($throttle_key)) return;
+        set_transient($throttle_key, 1, 30 * MINUTE_IN_SECONDS);
+
+        $nombre = get_the_title($mascota->ID);
+        $enlace = add_query_arg('mascota', $mascota->ID, home_url('/'));
+
+        $subject = sprintf('%s ha recibido un mensaje en BosquePatitas', $nombre);
+        $body    = sprintf(
+            "Hola %s,\n\n%s ha dejado unas palabras en el muro de recuerdos de %s:\n\n\"%s\"\n\nPuedes leerlas aquí:\n%s\n\nSi el mensaje no es apropiado, entra con tu cuenta y pulsa \"Quitar\" junto a él.\n\nUn abrazo,\nBosquePatitas",
+            $owner->display_name,
+            $comment['autor'],
+            $nombre,
+            $comment['mensaje'],
+            $enlace
+        );
+
+        wp_mail($owner->user_email, $subject, $body);
     }
 
     public function handle_rest_asignar_tumba($request) {

@@ -31,6 +31,75 @@ class BosquePatitas {
 
         add_action('wp_enqueue_scripts', array($this, 'enqueue_assets'));
         add_shortcode('bosque_patitas_3d', array($this, 'render_shortcode'));
+
+        // Enlace propio de cada tumba (?mascota=ID): título y vista previa al compartir
+        add_action('wp_head', array($this, 'render_share_meta'), 1);
+        add_filter('pre_get_document_title', array($this, 'filter_share_title'), 20);
+    }
+
+    /**
+     * Mascota pedida en el enlace compartido (?mascota=ID), solo si es pública:
+     * aprobada y colocada en una tumba. Si no, null.
+     */
+    private function get_shared_mascota() {
+        static $cached = false;
+        if ($cached !== false) return $cached;
+        $cached = null;
+
+        if (empty($_GET['mascota'])) return null;
+        $id = absint($_GET['mascota']);
+        if (!$id) return null;
+
+        $post = get_post($id);
+        if (!$post || $post->post_type !== 'bp_mascota' || $post->post_status !== 'publish') return null;
+        if (get_post_meta($id, 'is_approved', true) !== '1') return null;
+        if ((int) get_post_meta($id, 'tumba_id', true) <= 0) return null;
+
+        $cached = $post;
+        return $cached;
+    }
+
+    public function filter_share_title($title) {
+        $pet = $this->get_shared_mascota();
+        if (!$pet) return $title;
+        return sprintf('En memoria de %s · %s', get_the_title($pet), get_bloginfo('name'));
+    }
+
+    /**
+     * Etiquetas Open Graph / Twitter para que WhatsApp, Facebook, Telegram, etc. muestren
+     * la foto y el nombre de la mascota al pegar el enlace de su tumba.
+     */
+    public function render_share_meta() {
+        $pet = $this->get_shared_mascota();
+        if (!$pet) return;
+
+        $nombre   = get_the_title($pet);
+        $epitafio = (string) get_post_meta($pet->ID, 'epitafio', true);
+        $desc     = $epitafio !== ''
+            ? $epitafio
+            : wp_trim_words(wp_strip_all_tags($pet->post_content), 30, '…');
+        if ($desc === '') {
+            $desc = 'Enciende una vela o deja unas flores en su tumba del bosque.';
+        }
+
+        $title = sprintf('En memoria de %s', $nombre);
+        $url   = add_query_arg('mascota', $pet->ID, home_url('/'));
+        $image = get_the_post_thumbnail_url($pet->ID, 'large');
+
+        echo "\n<!-- BosquePatitas: enlace de tumba -->\n";
+        echo '<meta property="og:type" content="article" />' . "\n";
+        echo '<meta property="og:site_name" content="' . esc_attr(get_bloginfo('name')) . '" />' . "\n";
+        echo '<meta property="og:title" content="' . esc_attr($title) . '" />' . "\n";
+        echo '<meta property="og:description" content="' . esc_attr($desc) . '" />' . "\n";
+        echo '<meta property="og:url" content="' . esc_url($url) . '" />' . "\n";
+        echo '<meta name="description" content="' . esc_attr($desc) . '" />' . "\n";
+        echo '<meta name="twitter:card" content="' . ($image ? 'summary_large_image' : 'summary') . '" />' . "\n";
+        echo '<meta name="twitter:title" content="' . esc_attr($title) . '" />' . "\n";
+        echo '<meta name="twitter:description" content="' . esc_attr($desc) . '" />' . "\n";
+        if ($image) {
+            echo '<meta property="og:image" content="' . esc_url($image) . '" />' . "\n";
+            echo '<meta name="twitter:image" content="' . esc_url($image) . '" />' . "\n";
+        }
     }
 
     public function enqueue_assets() {
@@ -245,6 +314,7 @@ class BosquePatitas {
             'nonce'            => wp_create_nonce('wp_rest'),
             'authNonce'        => wp_create_nonce('bp_auth_nonce'),
             'isLoggedIn'       => $is_logged_in,
+            'isAdmin'          => current_user_can('manage_options'),
             'currentUserId'    => get_current_user_id(),
             'userName'         => $is_logged_in ? esc_html($current_user->display_name ?: $current_user->user_login) : '',
             'loginUrl'         => esc_url($login_url),

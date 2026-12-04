@@ -353,6 +353,51 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const playerPosition = new THREE.Vector3(0, 0, 15);
 
+    // ----------------------------------------------------
+    // ENLACE PROPIO DE CADA TUMBA (?mascota=ID)
+    // ----------------------------------------------------
+    // Al abrir un enlace compartido, el visitante camina hasta la tumba y se abre su ficha.
+    const deepLinkMascotaId = (() => {
+        try {
+            const v = parseInt(new URLSearchParams(window.location.search).get('mascota'), 10);
+            return v > 0 ? v : 0;
+        } catch (e) {
+            return 0;
+        }
+    })();
+
+    function buildTombUrl(mascotaId) {
+        const u = new URL(window.location.href);
+        u.searchParams.set('mascota', mascotaId);
+        u.hash = '';
+        return u.toString();
+    }
+
+    function setTombUrlParam(mascotaId) {
+        try { history.replaceState(history.state, '', buildTombUrl(mascotaId)); } catch (e) { /* sin History API */ }
+    }
+
+    function clearTombUrlParam() {
+        try {
+            const u = new URL(window.location.href);
+            if (!u.searchParams.has('mascota')) return;
+            u.searchParams.delete('mascota');
+            history.replaceState(history.state, '', u.toString());
+        } catch (e) { /* sin History API */ }
+    }
+
+    // Aviso breve sobre la escena (p. ej. si el enlace apunta a una tumba que ya no existe)
+    function showSceneNotice(text, ms = 5000) {
+        const note = document.createElement('div');
+        note.className = 'bp-ui-element';
+        note.setAttribute('role', 'status');
+        note.textContent = text;
+        note.style.cssText = 'position:absolute; top:18px; left:50%; transform:translateX(-50%); z-index:50; max-width:min(90vw,460px); padding:10px 18px; border-radius:14px; background:rgba(15,23,42,0.88); color:#f8fafc; font-size:14px; line-height:1.4; text-align:center; box-shadow:0 8px 24px rgba(0,0,0,0.35); transition:opacity .5s;';
+        container.appendChild(note);
+        setTimeout(() => { note.style.opacity = '0'; }, ms);
+        setTimeout(() => { if (note.parentNode) note.parentNode.removeChild(note); }, ms + 600);
+    }
+
     let cameraYaw = 0;
     let targetCameraYaw = 0;
     let cameraPitch = 0;
@@ -678,61 +723,10 @@ document.addEventListener('DOMContentLoaded', () => {
         const row = document.createElement('div');
         row.className = 'bp-chat-msg-row';
         const tag = isPrivate ? '🔒 [Privado] ' : '';
-        row.innerHTML = `<span class="bp-chat-msg-user">${tag}${senderName}:</span> <span class="bp-chat-msg-text">${text}</span>`;
+        // Nombre y texto llegan de otros visitantes: siempre escapados (nunca HTML)
+        row.innerHTML = `<span class="bp-chat-msg-user">${bpPmEsc(tag + senderName)}:</span> <span class="bp-chat-msg-text">${bpPmEsc(text)}</span>`;
         msgBox.appendChild(row);
         msgBox.scrollTop = msgBox.scrollHeight;
-    }
-
-    function initSimulatedVisitors() {
-        if (settings.pusherKey) return;
-
-        const simulatedData = [
-            { id: 'sim_elena', name: 'Elena', human_gender: 'female', skin: '#f5c29b', shirt: '#ec4899', pants: '#2563eb', hair_color: '#f59e0b', x: -6, z: 8 },
-            { id: 'sim_marcos', name: 'Marcos', human_gender: 'male', skin: '#ffe0bd', shirt: '#ffffff', pants: '#2563eb', hair_color: '#1e293b', x: 8, z: -10 }
-        ];
-
-        simulatedData.forEach(sim => {
-            const avatarMesh = createPlaymobilAvatarModel(sim);
-            avatarMesh.position.set(sim.x, 0, sim.z);
-
-            const nameTag = createNameTagSprite(sim.name);
-            nameTag.position.set(0, 1.50, 0);
-            avatarMesh.add(nameTag);
-
-            avatarMesh.userData = { type: 'remoteAvatar', userId: sim.id, userName: sim.name };
-            avatarMesh.traverse(child => { if (child.isMesh) child.userData = avatarMesh.userData; });
-
-            scene.add(avatarMesh);
-
-            remoteUsers.set(sim.id, {
-                id: sim.id,
-                name: sim.name,
-                avatarMesh: avatarMesh,
-                targetPos: new THREE.Vector3(sim.x, 0, sim.z),
-                targetYaw: 0,
-                isMoving: false
-            });
-        });
-
-        // AI Wandering loop for simulated visitors
-        setInterval(() => {
-            remoteUsers.forEach(u => {
-                if (u.id.startsWith('sim_')) {
-                    if (Math.random() > 0.4) {
-                        const targetPlot = plotManager.plots[Math.floor(Math.random() * plotManager.plots.length)];
-                        if (targetPlot) {
-                            u.targetPos.set(
-                                Math.max(-MAP_LIMIT, Math.min(MAP_LIMIT, targetPlot.position.x + (Math.random() - 0.5) * 2)),
-                                0,
-                                Math.max(-MAP_LIMIT, Math.min(MAP_LIMIT, targetPlot.position.z + (Math.random() - 0.5) * 2))
-                            );
-                            u.targetYaw = Math.atan2(-(u.targetPos.x - u.avatarMesh.position.x), -(u.targetPos.z - u.avatarMesh.position.z));
-                            u.isMoving = true;
-                        }
-                    }
-                }
-            });
-        }, 6000);
     }
 
     function updateRadarCanvas() {
@@ -801,8 +795,9 @@ document.addEventListener('DOMContentLoaded', () => {
     let isPusherSubscribed = false;
 
     function initPusherMultiplayer() {
+        // Sin Pusher no hay multijugador: el bosque se visita en solitario
+        // (sin visitantes simulados, que podían confundirse con personas reales).
         if (!settings.pusherKey || typeof Pusher === 'undefined') {
-            initSimulatedVisitors();
             return;
         }
 
@@ -951,7 +946,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }, 120);
 
         } catch (err) {
-            initSimulatedVisitors();
+            console.warn('BosquePatitas: no se pudo conectar el multijugador', err);
         }
     }
 
@@ -3764,7 +3759,10 @@ document.addEventListener('DOMContentLoaded', () => {
     if (claimModalCloseBtn) claimModalCloseBtn.addEventListener('click', () => claimModal.classList.add('hidden'));
 
     const sheetModalCloseBtn = document.getElementById('bp-sheet-close');
-    if (sheetModalCloseBtn) sheetModalCloseBtn.addEventListener('click', () => petSheetModal.classList.add('hidden'));
+    if (sheetModalCloseBtn) sheetModalCloseBtn.addEventListener('click', () => {
+        petSheetModal.classList.add('hidden');
+        clearTombUrlParam();
+    });
 
     // Wire Floating Chat & Emotes Buttons
     const btnChat = document.getElementById('bp-chat-btn');
@@ -3873,6 +3871,7 @@ document.addEventListener('DOMContentLoaded', () => {
             modalEl.addEventListener('click', (e) => {
                 if (e.target === modalEl) {
                     modalEl.classList.add('hidden');
+                    if (modalEl === petSheetModal) clearTombUrlParam();
                 }
             });
         }
@@ -5367,19 +5366,26 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!sheetContent) return;
 
         const mData = tombData ? (tombData.mascota_data || {}) : {};
-        const title = mData.nombre || (tombData.title ? (tombData.title.rendered || tombData.title) : 'Mascota Querida');
-        const imgUrl = mData.imagen_url || '';
-        const honor = mData.titulo_honor || '';
-        const apodos = mData.apodos || '';
-        const especie = mData.especie_raza || '';
-        const fLlegada = mData.fecha_llegada || '';
-        const fDespedida = mData.fecha_despedida || '';
+        const esc = bpPmEsc;
+        // Nombre en texto plano (para compartir) y escapado (para pintarlo en la ficha)
+        const rawTitle = mData.nombre || (tombData && tombData.title ? (tombData.title.rendered || tombData.title) : 'Mascota Querida');
+        const title = esc(rawTitle);
+        const petId = parseInt(mData.id, 10) || 0;
+        const imgUrl = /^https?:\/\//i.test(mData.imagen_url || '') ? esc(mData.imagen_url) : '';
+        const honor = esc(mData.titulo_honor || '');
+        const apodos = esc(mData.apodos || '');
+        const especie = esc(mData.especie_raza || '');
+        const fLlegadaRaw = mData.fecha_llegada || '';
+        const fDespedidaRaw = mData.fecha_despedida || '';
+        const fLlegada = esc(fLlegadaRaw);
+        const fDespedida = esc(fDespedidaRaw);
+        const canModerate = !!(settings.isLoggedIn && (settings.isAdmin || (mData.author_id && Number(mData.author_id) === Number(settings.currentUserId))));
 
         // Shared years calculation
         let yearsText = '';
-        if (fLlegada && fDespedida) {
-            const d1 = new Date(fLlegada);
-            const d2 = new Date(fDespedida);
+        if (fLlegadaRaw && fDespedidaRaw) {
+            const d1 = new Date(fLlegadaRaw);
+            const d2 = new Date(fDespedidaRaw);
             if (!isNaN(d1) && !isNaN(d2)) {
                 const diffTime = Math.abs(d2 - d1);
                 const diffYears = (diffTime / (1000 * 60 * 60 * 24 * 365.25)).toFixed(1);
@@ -5387,48 +5393,52 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         }
 
-        const carino = mData.stat_carino || 10;
-        const travesura = mData.stat_travesura || 5;
-        const bano = mData.stat_bano || 5;
-        const pena = mData.stat_pena || 10;
+        const stat = (v, def) => Math.min(10, Math.max(1, parseInt(v, 10) || def));
+        const carino = stat(mData.stat_carino, 10);
+        const travesura = stat(mData.stat_travesura, 5);
+        const bano = stat(mData.stat_bano, 5);
+        const pena = stat(mData.stat_pena, 10);
 
-        const superpoder = mData.superpoder || '';
-        const archienemigo = mData.archienemigo || '';
-        const comida = mData.comida_favorita || '';
-        const travesuraEpica = mData.travesura_epica || '';
-        const lugar = mData.lugar_favorito || '';
-        const juguete = mData.juguete_estrella || '';
+        const superpoder = esc(mData.superpoder || '');
+        const archienemigo = esc(mData.archienemigo || '');
+        const comida = esc(mData.comida_favorita || '');
+        const travesuraEpica = esc(mData.travesura_epica || '');
+        const lugar = esc(mData.lugar_favorito || '');
+        const juguete = esc(mData.juguete_estrella || '');
 
-        const historia = mData.historia || (tombData.content ? (tombData.content.rendered || tombData.content) : 'En memoria eterna de nuestra amada mascota.');
+        // historia y carta llegan ya filtradas por el servidor (wp_kses_post) con sus <p>
+        const historia = mData.historia || (tombData && tombData.content ? (tombData.content.rendered || tombData.content) : 'En memoria eterna de nuestra amada mascota.');
         const carta = mData.carta_despedida || '';
-        const soundtrack = mData.soundtrack_url || '';
+        const soundtrack = /^https?:\/\//i.test(mData.soundtrack_url || '') ? esc(mData.soundtrack_url) : '';
 
-        let velasCount = mData.count_velas || 0;
-        let floresCount = mData.count_flores || 0;
-        let premiosCount = mData.count_premios || 0;
-        let wiltedFlores = mData.wilted_flores_count || 0;
+        let velasCount = parseInt(mData.count_velas, 10) || 0;
+        let floresCount = parseInt(mData.count_flores, 10) || 0;
+        let premiosCount = parseInt(mData.count_premios, 10) || 0;
+        let wiltedFlores = parseInt(mData.wilted_flores_count, 10) || 0;
         let tombState = mData.tomb_state || 'cuidada';
 
         const statusBadgeHtml = tombState === 'cuidada'
             ? `<span id="bp-badge-status-el" class="bp-pet-badge-verified" style="background:#15803d; color:#ffffff; font-weight:700;">🌟 Cuidada y Luminosa</span>`
             : `<span id="bp-badge-status-el" class="bp-pet-badge-verified" style="background:#b45309; color:#ffffff; font-weight:700;">🍂 Necesita Cariño</span>`;
 
-        const muro = mData.muro_recuerdos || [];
+        const muro = Array.isArray(mData.muro_recuerdos) ? mData.muro_recuerdos : [];
 
-        let muroCommentsHtml = '';
-        if (muro && muro.length > 0) {
-            muro.forEach(c => {
-                muroCommentsHtml += `
-                    <div class="bp-muro-comment">
-                        <span class="bp-muro-author">${c.autor}</span>
-                        <span class="bp-muro-date">${c.fecha}</span>
-                        <div class="bp-muro-text">${c.mensaje}</div>
-                    </div>
-                `;
-            });
-        } else {
-            muroCommentsHtml = '<p style="font-size:12px; color:#94a3b8; font-style:italic; margin:0;">Sé el primero en dejar palabras de apoyo o recuerdos...</p>';
-        }
+        // Mensajes del muro: los escribe cualquier visitante, así que todo va escapado.
+        // La familia (o un administrador) ve un botón para quitar los que no sean apropiados.
+        const renderMuroHtml = (list) => {
+            if (!list || list.length === 0) {
+                return '<p style="font-size:12px; color:#94a3b8; font-style:italic; margin:0;">Sé el primero en dejar palabras de apoyo o recuerdos...</p>';
+            }
+            return list.map(c => `
+                <div class="bp-muro-comment">
+                    <span class="bp-muro-author">${esc(c.autor)}</span>
+                    <span class="bp-muro-date">${esc(c.fecha)}</span>
+                    ${canModerate && c.id ? `<button type="button" class="bp-muro-delete" data-comment-id="${esc(c.id)}" title="Quitar este mensaje del muro" style="float:right; background:none; border:1px solid rgba(248,113,113,0.5); color:#fca5a5; border-radius:6px; font-size:11px; padding:2px 8px; cursor:pointer;">Quitar</button>` : ''}
+                    <div class="bp-muro-text">${esc(c.mensaje)}</div>
+                </div>
+            `).join('');
+        };
+        const muroCommentsHtml = renderMuroHtml(muro);
 
         sheetContent.innerHTML = `
             <div class="bp-pet-sheet-header">
@@ -5504,24 +5514,24 @@ document.addEventListener('DOMContentLoaded', () => {
             </div>
 
             <div class="bp-tributes-row" style="display:flex; flex-wrap:wrap; gap:10px;">
-                <button class="bp-tribute-btn" data-type="vela" data-id="${mData.id}" style="flex:1; min-width:140px;">
+                <button class="bp-tribute-btn" data-type="vela" data-id="${petId}" style="flex:1; min-width:140px;">
                     <span>🕯️ Encender Vela</span>
                     <span class="bp-tribute-count" id="bp-count-vela">${velasCount}/4</span>
                 </button>
-                <button class="bp-tribute-btn" data-type="flor" data-id="${mData.id}" style="flex:1; min-width:140px;">
+                <button class="bp-tribute-btn" data-type="flor" data-id="${petId}" style="flex:1; min-width:140px;">
                     <span>🌸 Poner Flores</span>
                     <span class="bp-tribute-count" id="bp-count-flor">${floresCount}/4</span>
                 </button>
-                <button class="bp-tribute-btn" data-type="regar" data-id="${mData.id}" style="flex:1; min-width:140px; background:rgba(14, 165, 233, 0.2); border:1px solid #0ea5e9;">
+                <button class="bp-tribute-btn" data-type="regar" data-id="${petId}" style="flex:1; min-width:140px; background:rgba(14, 165, 233, 0.2); border:1px solid #0ea5e9;">
                     <span>🚿 Regar Flores</span>
                     <span class="bp-tribute-count">Revive 🌸</span>
                 </button>
-                <button class="bp-tribute-btn" data-type="premio" data-id="${mData.id}" style="flex:1; min-width:140px;">
+                <button class="bp-tribute-btn" data-type="premio" data-id="${petId}" style="flex:1; min-width:140px;">
                     <span>🦴 Dejar Premio</span>
                     <span class="bp-tribute-count" id="bp-count-premio">${premiosCount}/4</span>
                 </button>
                 ${wiltedFlores > 0 ? `
-                    <button class="bp-tribute-btn" data-type="limpiar_flores" data-id="${mData.id}" style="flex:1; min-width:140px; background:rgba(239, 68, 68, 0.2); border:1px solid #ef4444;">
+                    <button class="bp-tribute-btn" data-type="limpiar_flores" data-id="${petId}" style="flex:1; min-width:140px; background:rgba(239, 68, 68, 0.2); border:1px solid #ef4444;">
                         <span>🧹 Limpiar Marchitas</span>
                         <span class="bp-tribute-count" id="bp-count-marchitas">${wiltedFlores}</span>
                     </button>
@@ -5530,7 +5540,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             <div style="margin-top:12px; text-align:center;">
                 <button id="bp-btn-share-tomb" class="bp-btn" style="background:rgba(234, 179, 8, 0.18); border:1px solid #eab308; color:#fef08a; padding:10px 18px; border-radius:20px; font-weight:700; font-size:12px; cursor:pointer; width:100%;">
-                    🔗 Compartir Tumba para recibir Flores y Velas
+                    🔗 Compartir el enlace de la tumba de ${title}
                 </button>
             </div>
             <div id="bp-tribute-feedback" style="display:none; font-size:12px; margin-top:8px; font-weight:600; text-align:center;"></div>
@@ -5541,31 +5551,52 @@ document.addEventListener('DOMContentLoaded', () => {
                 ${muroCommentsHtml}
             </div>
             <div class="bp-muro-form">
-                <input type="text" id="bp-muro-author-input" class="bp-muro-input" placeholder="Tu nombre" style="max-width:110px;" value="${settings.userName || ''}" />
-                <input type="text" id="bp-muro-msg-input" class="bp-muro-input" placeholder="Deja unas palabras de recuerdo..." />
+                <input type="text" id="bp-muro-author-input" class="bp-muro-input" placeholder="Tu nombre" maxlength="40" style="max-width:110px;" value="${esc(settings.userName || '')}" />
+                <input type="text" id="bp-muro-msg-input" class="bp-muro-input" placeholder="Deja unas palabras de recuerdo..." maxlength="500" />
                 <button id="bp-muro-submit" class="bp-btn" style="background:#27ae60; color:#fff; border:none; padding:8px 14px; border-radius:8px; font-weight:700; cursor:pointer;">Enviar</button>
             </div>
+            <div id="bp-muro-feedback" role="status" aria-live="polite" style="display:none; font-size:12px; margin-top:8px; font-weight:600; text-align:center;"></div>
         `;
 
         const feedbackBox = sheetContent.querySelector('#bp-tribute-feedback');
+        const muroFeedback = sheetContent.querySelector('#bp-muro-feedback');
+        const muroNotice = (msg, ok) => {
+            if (!muroFeedback) return;
+            muroFeedback.style.display = 'block';
+            muroFeedback.style.color = ok ? '#34d399' : '#f87171';
+            muroFeedback.textContent = msg;
+        };
 
         // Attach Share Tomb button listener
         const shareBtn = sheetContent.querySelector('#bp-btn-share-tomb');
         if (shareBtn) {
             shareBtn.addEventListener('click', () => {
-                const currentUrl = window.location.href.split('#')[0];
-                const shareText = `¡Ven a recordar a ${title} en el Cementerio 3D de BosquePatitas! Enciende una vela o ponle flores aquí: ${currentUrl}`;
+                // Enlace directo: quien lo abra llega caminando hasta esta tumba
+                const tombUrl = petId ? buildTombUrl(petId) : window.location.href.split('#')[0];
+                const shareText = `Ven a recordar a ${rawTitle} en BosquePatitas. Puedes encenderle una vela o dejarle unas flores:`;
 
-                if (navigator.clipboard && navigator.clipboard.writeText) {
-                    navigator.clipboard.writeText(shareText).then(() => {
-                        if (feedbackBox) {
-                            feedbackBox.style.display = 'block';
-                            feedbackBox.style.color = '#fef08a';
-                            feedbackBox.textContent = '📋 ¡Mensaje copiado al portapapeles! Envíalo a tus amigos para que pongan flores y velas.';
-                        }
-                    });
+                const showCopied = () => {
+                    if (feedbackBox) {
+                        feedbackBox.style.display = 'block';
+                        feedbackBox.style.color = '#fef08a';
+                        feedbackBox.textContent = '📋 Enlace copiado. Envíalo a familia y amigos: al abrirlo llegarán directamente a esta tumba.';
+                    }
+                };
+                const copyFallback = () => {
+                    const full = `${shareText} ${tombUrl}`;
+                    if (navigator.clipboard && navigator.clipboard.writeText) {
+                        navigator.clipboard.writeText(full).then(showCopied).catch(() => prompt('Copia este enlace y envíalo:', full));
+                    } else {
+                        prompt('Copia este enlace y envíalo:', full);
+                    }
+                };
+
+                // En el móvil abre el menú de compartir del sistema (WhatsApp, Telegram…)
+                if (navigator.share) {
+                    navigator.share({ title: `En memoria de ${rawTitle}`, text: shareText, url: tombUrl })
+                        .catch(err => { if (!err || err.name !== 'AbortError') copyFallback(); });
                 } else {
-                    prompt('Copia este mensaje y envíalo a tus amigos:', shareText);
+                    copyFallback();
                 }
             });
         }
@@ -5668,7 +5699,6 @@ document.addEventListener('DOMContentLoaded', () => {
             muroSubmit.addEventListener('click', () => {
                 const mensaje = muroMsgInput.value.trim();
                 const autor = (muroAuthorInput ? muroAuthorInput.value.trim() : '') || 'Amigo del Bosque';
-                const petId = mData.id;
 
                 if (!mensaje || !petId) return;
 
@@ -5686,30 +5716,60 @@ document.addEventListener('DOMContentLoaded', () => {
                     muroSubmit.disabled = false;
                     if (res.success && res.muro) {
                         muroMsgInput.value = '';
-                        let updatedHtml = '';
-                        res.muro.forEach(c => {
-                            updatedHtml += `
-                                <div class="bp-muro-comment">
-                                    <span class="bp-muro-author">${c.autor}</span>
-                                    <span class="bp-muro-date">${c.fecha}</span>
-                                    <div class="bp-muro-text">${c.mensaje}</div>
-                                </div>
-                            `;
-                        });
-                        if (muroList) muroList.innerHTML = updatedHtml;
+                        mData.muro_recuerdos = res.muro;
+                        if (muroList) muroList.innerHTML = renderMuroHtml(res.muro);
+                    } else {
+                        muroNotice(res.message || 'No se pudo publicar el mensaje.', false);
                     }
                 })
                 .catch(err => {
                     muroSubmit.disabled = false;
+                    muroNotice('Error de conexión. Inténtalo de nuevo.', false);
+                });
+            });
+        }
+
+        // Quitar un mensaje del muro (solo la familia o un administrador)
+        if (muroList && canModerate) {
+            muroList.addEventListener('click', (e) => {
+                const delBtn = e.target.closest && e.target.closest('.bp-muro-delete');
+                if (!delBtn) return;
+                if (!window.confirm('¿Quitar este mensaje del muro de recuerdos? No se puede deshacer.')) return;
+
+                delBtn.disabled = true;
+                fetch((settings.restRoot || '/wp-json/') + 'bosquepatitas/v1/borrar-comentario', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-WP-Nonce': settings.nonce },
+                    credentials: 'same-origin',
+                    body: JSON.stringify({ mascota_id: petId, comment_id: delBtn.dataset.commentId })
+                })
+                .then(res => res.json())
+                .then(res => {
+                    if (res.success && res.muro) {
+                        mData.muro_recuerdos = res.muro;
+                        muroList.innerHTML = renderMuroHtml(res.muro);
+                        muroNotice('Mensaje quitado del muro.', true);
+                    } else {
+                        delBtn.disabled = false;
+                        muroNotice(res.message || 'No se pudo quitar el mensaje.', false);
+                    }
+                })
+                .catch(() => {
+                    delBtn.disabled = false;
+                    muroNotice('Error de conexión. Inténtalo de nuevo.', false);
                 });
             });
         }
 
         petSheetModal.classList.remove('hidden');
+
+        // La barra de direcciones refleja la tumba abierta: se puede copiar y compartir tal cual
+        if (petId) setTombUrlParam(petId);
     }
 
     // Mostrar modal de ayuda automáticamente la primera vez en móviles
-    if (isMobile && !localStorage.getItem('bp_help_shown')) {
+    // (no si se llega desde el enlace de una tumba: taparía su ficha)
+    if (isMobile && !deepLinkMascotaId && !localStorage.getItem('bp_help_shown')) {
         helpModal.classList.remove('hidden');
         localStorage.setItem('bp_help_shown', 'true');
     }
@@ -5823,6 +5883,73 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    // Camina (con la cámara a ras de suelo) hasta quedar de rodillas frente a la parcela.
+    // onArrive se llama al terminar de girar hacia la lápida.
+    function walkToPlot(userData, plotGroup, plotId, targetPos, onArrive = null) {
+        if (!targetPos) {
+            targetPos = new THREE.Vector3();
+            plotGroup.getWorldPosition(targetPos);
+        }
+        const rotY = plotGroup.rotation.y || 0;
+        const approachDist = 2.1;
+        const KNEELING_HEIGHT = 0.75;
+
+        const targetX = Math.max(-MAP_LIMIT, Math.min(MAP_LIMIT, targetPos.x + Math.sin(rotY) * approachDist));
+        const targetZ = Math.max(-MAP_LIMIT, Math.min(MAP_LIMIT, targetPos.z + Math.cos(rotY) * approachDist));
+
+        let finalYaw = Math.atan2(-(targetPos.x - targetX), -(targetPos.z - targetZ));
+        finalYaw = Math.atan2(Math.sin(finalYaw), Math.cos(finalYaw));
+
+        // Kneeling position angle: Eye height lowered to 0.75m looking slightly down towards tombstone base / slab (Y = 0.65m)
+        const tombstoneCenterY = 0.65;
+        const finalPitch = Math.atan2(tombstoneCenterY - KNEELING_HEIGHT, approachDist);
+
+        const startX = camera.position.x;
+        const startZ = camera.position.z;
+        const totalDist = Math.hypot(targetX - startX, targetZ - startZ);
+
+        autoWalkTarget = {
+            startX: startX,
+            startZ: startZ,
+            x: targetX,
+            z: targetZ,
+            totalDist: totalDist,
+            targetPlotPos: targetPos,
+            finalYaw: finalYaw,
+            finalPitch: finalPitch,
+            userData: userData,
+            plotGroup: plotGroup,
+            plotId: plotId,
+            phase: 'walk',
+            onArrive: onArrive
+        };
+        isAutoWalking = true;
+        focusedPlotId = null;
+        targetCameraPitch = 0; // Level horizontal pitch while walking
+    }
+
+    function openDeepLinkedTomb() {
+        if (!deepLinkMascotaId) return;
+        const plot = plotManager.plots.find(p =>
+            p.tombData && p.tombData.mascota_data && Number(p.tombData.mascota_data.id) === deepLinkMascotaId
+        );
+        if (!plot || !plot.tombMesh) {
+            clearTombUrlParam();
+            showSceneNotice('No hemos encontrado esa tumba en el bosque. Puede que se haya movido: búscala paseando.');
+            return;
+        }
+
+        const openSheet = () => showPetSheetModal(plot.tombData);
+        if (currentMode === MODE_AERIAL) {
+            if (controls) controls.target.set(plot.position.x, 0.8, plot.position.z);
+            openSheet();
+            return;
+        }
+        const name = plot.tombData.mascota_data.nombre;
+        if (name) showSceneNotice(`Te llevamos hasta la tumba de ${name}…`, 3500);
+        walkToPlot(plot.tombMesh.userData, plot.group, plot.id, null, openSheet);
+    }
+
     function handlePlotClick(event) {
         const intersects = getIntersections(event);
         if (intersects.length > 0) {
@@ -5868,41 +5995,7 @@ document.addEventListener('DOMContentLoaded', () => {
                             return;
                         }
 
-                        const rotY = plotGroup.rotation.y || 0;
-                        const approachDist = 2.1;
-                        const KNEELING_HEIGHT = 0.75;
-
-                        const targetX = Math.max(-MAP_LIMIT, Math.min(MAP_LIMIT, targetPos.x + Math.sin(rotY) * approachDist));
-                        const targetZ = Math.max(-MAP_LIMIT, Math.min(MAP_LIMIT, targetPos.z + Math.cos(rotY) * approachDist));
-
-                        let finalYaw = Math.atan2(-(targetPos.x - targetX), -(targetPos.z - targetZ));
-                        finalYaw = Math.atan2(Math.sin(finalYaw), Math.cos(finalYaw));
-
-                        // Kneeling position angle: Eye height lowered to 0.75m looking slightly down towards tombstone base / slab (Y = 0.65m)
-                        const tombstoneCenterY = 0.65;
-                        const finalPitch = Math.atan2(tombstoneCenterY - KNEELING_HEIGHT, approachDist);
-
-                        const startX = camera.position.x;
-                        const startZ = camera.position.z;
-                        const totalDist = Math.hypot(targetX - startX, targetZ - startZ);
-
-                        autoWalkTarget = {
-                            startX: startX,
-                            startZ: startZ,
-                            x: targetX,
-                            z: targetZ,
-                            totalDist: totalDist,
-                            targetPlotPos: targetPos,
-                            finalYaw: finalYaw,
-                            finalPitch: finalPitch,
-                            userData: obj.userData,
-                            plotGroup: plotGroup,
-                            plotId: plotId,
-                            phase: 'walk'
-                        };
-                        isAutoWalking = true;
-                        focusedPlotId = null;
-                        targetCameraPitch = 0; // Level horizontal pitch while walking
+                        walkToPlot(obj.userData, plotGroup, plotId, targetPos);
                     }
                     break;
                 }
@@ -6004,6 +6097,8 @@ document.addEventListener('DOMContentLoaded', () => {
             bpLoader.set(97, 'Abriendo las puertas…');
             try { renderer.compile(scene, camera); } catch (e) { /* se compilará al dibujar */ }
             requestAnimationFrame(() => requestAnimationFrame(() => bpLoader.finish()));
+            // Enlace compartido: en cuanto se retira la pantalla de carga, camino a la tumba
+            if (deepLinkMascotaId) tombsReady.then(() => setTimeout(openDeepLinkedTomb, 900));
         });
     })();
 
@@ -6095,9 +6190,11 @@ document.addEventListener('DOMContentLoaded', () => {
                     const pitchDiff = Math.abs(autoWalkTarget.finalPitch - cameraPitch);
 
                     if (Math.abs(yawDiff) < 0.03 && pitchDiff < 0.03) {
-                        focusedPlotId = autoWalkTarget.plotId;
+                        const arrived = autoWalkTarget;
+                        focusedPlotId = arrived.plotId;
                         isAutoWalking = false;
                         autoWalkTarget = null;
+                        if (typeof arrived.onArrive === 'function') arrived.onArrive();
                     }
                 }
             } else {

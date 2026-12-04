@@ -336,7 +336,16 @@ class BP_Profile {
 
         foreach ($meta_limits as $field => $max_len) {
             if (isset($_POST[$field])) {
-                $val = mb_substr(sanitize_text_field($_POST[$field]), 0, $max_len);
+                $raw = wp_unslash($_POST[$field]);
+                if ($field === 'soundtrack_url') {
+                    // Solo enlaces http(s): un "javascript:" ejecutaría código al pulsar el botón
+                    $val = BP_Custom_Post_Type::sanitize_soundtrack_url(mb_substr($raw, 0, $max_len));
+                } elseif ($field === 'carta_despedida') {
+                    // La carta conserva los saltos de línea
+                    $val = mb_substr(sanitize_textarea_field($raw), 0, $max_len);
+                } else {
+                    $val = mb_substr(sanitize_text_field($raw), 0, $max_len);
+                }
                 update_post_meta($pet_id, $field, $val);
             }
         }
